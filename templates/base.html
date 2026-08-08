@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html>
+<head>
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<!-- PWA -->
+<link rel="manifest" href="/static/manifest.json">
+<meta name="theme-color" content="#121212">
+
+<style>
+body{
+    margin:0;
+    font-family:Arial;
+    background:#0f2027;
+    color:white;
+}
+
+/* DARK MODE */
+body.dark{
+    background:#121212;
+}
+
+/* SIDEBAR */
+.sidebar{
+    width:220px;
+    position:fixed;
+    height:100%;
+    background:#111;
+    padding-top:20px;
+    transition:0.3s;
+}
+
+.sidebar a{
+    display:block;
+    color:white;
+    padding:12px;
+    text-decoration:none;
+}
+
+.sidebar a:hover{
+    background:#333;
+}
+
+/* CONTENT */
+.content{
+    margin-left:220px;
+    padding:20px;
+}
+
+/* MOBILE */
+@media(max-width:768px){
+    .sidebar{
+        width:0;
+        overflow:hidden;
+    }
+
+    .sidebar.active{
+        width:220px;
+    }
+
+    .content{
+        margin-left:0;
+    }
+
+    .menu-btn{
+        display:block;
+        position:fixed;
+        top:10px;
+        left:10px;
+        background:#111;
+        color:white;
+        padding:8px;
+        border:none;
+        z-index:1000;
+    }
+}
+
+/* BUTTONS */
+.menu-btn, .theme-btn{
+    cursor:pointer;
+    border:none;
+}
+
+.theme-btn{
+    position:fixed;
+    top:10px;
+    right:10px;
+    background:#111;
+    color:white;
+    padding:8px;
+}
+</style>
+
+</head>
+
+<body>
+
+<!-- MOBILE MENU BUTTON -->
+<button class="menu-btn" onclick="toggleMenu()">☰</button>
+
+<!-- DARK MODE BUTTON -->
+<button class="theme-btn" onclick="toggleTheme()">🌙</button>
+
+<!-- SIDEBAR -->
+<div class="sidebar" id="sidebar">
+    <h3 style="text-align:center;">🚧 Safety</h3>
+    <a href="/">Dashboard</a>
+    <a href="/analytics">Analytics</a>
+    <a href="/logs">Logs</a>
+    <a href="/admin">Admin</a>
+    <a href="/logout">Logout</a>
+</div>
+
+<!-- CONTENT -->
+<div class="content">
+    {% block content %}{% endblock %}
+</div>
+
+<!-- PWA SERVICE WORKER -->
+<script>
+if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/static/sw.js');
+}
+</script>
+
+<!-- UI SCRIPTS -->
+<script>
+function toggleMenu(){
+    document.getElementById("sidebar").classList.toggle("active");
+}
+
+function toggleTheme(){
+    document.body.classList.toggle("dark");
+}
+</script>
+
+</body>
+</html>

@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets
+.env
+*.env
+
+# Logs and runtime data
+alerts.txt
+*.log
+safety.db
+*.sqlite
+*.sqlite3
+report.csv
+
+# YOLO datasets and training outputs
+dataset/
+runs/
+
+# Large model files
+*.pt
+*.onnx
+
+# Generated media
+*.jpg
+*.jpeg
+*.png
+*.mp4
+*.avi
+
+# IDE
+.vscode/
+.idea/

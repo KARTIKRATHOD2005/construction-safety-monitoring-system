@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets
+.env
+*.env
+
+# Logs
+alerts.txt
+*.log
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# AI training/output
+runs/
+datasets/
+*.pt
+*.onnx
+
+# Camera / generated files
+*.jpg
+*.jpeg
+*.png
+*.mp4
+*.avi
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db

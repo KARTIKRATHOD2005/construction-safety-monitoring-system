@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+
+<h2>📊 Analytics</h2>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<canvas id="chart"></canvas>
+
+<script>
+let chart = new Chart(document.getElementById("chart"), {
+    type: 'line',
+    data: {
+        labels: [],
+        datasets: [
+            {label: "Risk", borderColor: "red", data: []},
+            {label: "Heart", borderColor: "green", data: []}
+        ]
+    }
+});
+
+setInterval(()=>{
+fetch('/graph').then(r=>r.json()).then(d=>{
+chart.data.labels = d.risk.map((_,i)=>i);
+chart.data.datasets[0].data = d.risk;
+chart.data.datasets[1].data = d.heart;
+chart.update();
+});
+},1000);
+</script>
+
+{% endblock %}

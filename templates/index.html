@@ -1,0 +1,215 @@
+{% extends "base.html" %}
+{% block content %}
+
+<style>
+:root{
+  --bg1:#0f2027; --bg2:#203a43; --bg3:#2c5364;
+  --card:rgba(255,255,255,0.08);
+  --text:#fff; --safe:#00ff88; --warn:orange; --danger:#ff4d4d;
+}
+
+body{
+  background: linear-gradient(120deg,var(--bg1),var(--bg2),var(--bg3));
+  color:var(--text);
+}
+
+/* container */
+.container{max-width:1150px;margin:auto;}
+
+/* top bar */
+.topbar{
+  display:flex;justify-content:space-between;align-items:center;margin-bottom:15px;
+}
+.btn{
+  padding:6px 12px;border-radius:6px;border:none;cursor:pointer;
+  background:#2c5364;color:#fff;
+}
+
+/* alert */
+#alert{
+  display:none;
+  background:linear-gradient(90deg,red,darkred);
+  padding:12px;border-radius:10px;text-align:center;font-weight:bold;
+  animation:pulse 1s infinite;
+}
+@keyframes pulse{
+  0%{opacity:1;}50%{opacity:0.5;}100%{opacity:1;}
+}
+
+/* video */
+.video img{
+  width:100%;max-width:720px;border-radius:12px;
+  box-shadow:0 0 20px rgba(0,0,0,0.6);
+}
+
+/* grid */
+.grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(170px,1fr));
+  gap:15px;margin-top:20px;
+}
+
+/* cards */
+.card{
+  background:var(--card);
+  backdrop-filter:blur(12px);
+  padding:18px;border-radius:14px;text-align:center;
+  transition:0.3s;
+}
+.card:hover{transform:translateY(-5px);}
+
+.label{font-size:14px;opacity:0.7;}
+.value{font-size:26px;font-weight:bold;margin-top:6px;}
+
+.safe{color:var(--safe);}
+.warn{color:var(--warn);}
+.danger{color:var(--danger);}
+
+/* progress bar (FIXED) */
+.bar{
+  height:8px;
+  background:#333;
+  border-radius:5px;
+  margin-top:6px;
+  overflow:hidden; /* 🔥 prevents overflow */
+}
+
+.bar-inner{
+  height:100%;
+  width:0%;
+  background:red;
+  border-radius:5px;
+  transition:0.5s;
+  max-width:100%; /* 🔥 extra safety */
+}
+</style>
+
+<div class="container">
+
+<div class="topbar">
+  <h2>🚧 Smart Safety Dashboard</h2>
+  <div>
+    <button class="btn" onclick="toggleTheme()">🌗</button>
+    <button class="btn" onclick="fullscreen()">🖥</button>
+    <button class="btn" onclick="toggleSound()">🔊</button>
+  </div>
+</div>
+
+<div id="alert">🚨 HIGH RISK DETECTED</div>
+
+<div class="video">
+  <img id="videoFeed" src="/video">
+</div>
+
+<div class="grid">
+
+<div class="card"><div class="label">👷 Persons</div><div class="value" id="p">0</div></div>
+<div class="card"><div class="label">🪖 Helmet</div><div class="value" id="h">-</div></div>
+<div class="card"><div class="label">🦺 Vest</div><div class="value" id="v">-</div></div>
+<div class="card"><div class="label">❤️ Heart</div><div class="value" id="heart">0</div></div>
+
+<div class="card">
+  <div class="label">⚠ Risk</div>
+  <div class="value" id="r">0</div>
+  <div class="bar"><div class="bar-inner" id="bar"></div></div>
+</div>
+
+<div class="card"><div class="label">🤖 Confidence</div><div class="value" id="c">0%</div></div>
+
+<div class="card"><div class="label">🚨 Status</div><div class="value safe" id="status">SAFE</div></div>
+<div class="card"><div class="label">🕒 Last Alert</div><div class="value" id="last">None</div></div>
+<div class="card"><div class="label">📊 Violations</div><div class="value" id="count">0</div></div>
+
+</div>
+
+</div>
+
+<script>
+let count = 0;
+let sound = true;
+let prevHighRisk = false;
+
+/* number animation */
+function animate(el,val){
+  let start=0;
+  let step=val/10;
+  let i=setInterval(()=>{
+    start+=step;
+    if(start>=val){start=val;clearInterval(i);}
+    el.innerText=Math.floor(start);
+  },30);
+}
+
+/* beep */
+function beep(){
+  if(!sound) return;
+  let ctx=new (window.AudioContext||window.webkitAudioContext)();
+  let osc=ctx.createOscillator();
+  osc.frequency.value=900;
+  osc.connect(ctx.destination);
+  osc.start();
+  setTimeout(()=>osc.stop(),150);
+}
+
+function toggleSound(){sound=!sound;}
+
+function fullscreen(){
+  document.getElementById("videoFeed").requestFullscreen();
+}
+
+function toggleTheme(){
+  document.body.classList.toggle("light");
+}
+
+function update(){
+fetch('/stats').then(r=>r.json()).then(d=>{
+
+animate(p,d.person);
+h.innerText=d.helmet;
+v.innerText=d.vest;
+heart.innerText=d.heart;
+r.innerText=d.risk;
+c.innerText=d.confidence+"%";
+
+/* progress bar fix */
+let percent = Math.min(d.risk * 10, 100);
+document.getElementById("bar").style.width = percent + "%";
+
+let status=document.getElementById("status");
+let alert=document.getElementById("alert");
+
+/* ✅ FIXED VIOLATION LOGIC */
+if(d.risk>=7){
+  status.innerText="HIGH RISK";
+  status.className="value danger";
+  alert.style.display="block";
+
+  if(!prevHighRisk){
+    count++;
+    document.getElementById("count").innerText=count;
+    document.getElementById("last").innerText=new Date().toLocaleTimeString();
+    beep();
+  }
+
+  prevHighRisk = true;
+
+}else if(d.risk>=4){
+  status.innerText="MEDIUM";
+  status.className="value warn";
+  alert.style.display="none";
+  prevHighRisk = false;
+
+}else{
+  status.innerText="SAFE";
+  status.className="value safe";
+  alert.style.display="none";
+  prevHighRisk = false;
+}
+
+});
+}
+
+setInterval(update,1000);
+</script>
+
+{% endblock %}

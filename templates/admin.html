@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+
+<h2>⚙️ Admin Panel</h2>
+
+<a href="/logs">View Logs</a><br><br>
+
+<button onclick="clearLogs()">Clear Logs</button>
+
+<script>
+function clearLogs(){
+fetch('/clear_logs')
+.then(r=>r.text())
+.then(alert);
+}
+</script>
+
+{% endblock %}
