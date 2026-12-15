@@ -1,126 +1,144 @@
-from flask import (
-    Flask,
-    render_template,
-    Response,
-    jsonify,
-    request,
-    redirect,
-    session,
-    send_file
-)
+from flask import Flask, render_template, Response, jsonify, request, redirect, session, send_file
 
 from ultralytics import YOLO
 from deep_sort_realtime.deepsort_tracker import DeepSort
 
 import cv2
-import random
 import os
 import requests
 import time
 import csv
 import smtplib
+import threading
 
 from datetime import datetime
 from werkzeug.security import generate_password_hash, check_password_hash
 from collections import deque
 from email.mime.text import MIMEText
 
-# Optional PDF support
-try:
-    from reportlab.platypus import SimpleDocTemplate, Paragraph
-    from reportlab.lib.styles import getSampleStyleSheet
-    REPORTLAB_AVAILABLE = True
-except ImportError:
-    REPORTLAB_AVAILABLE = False
-
-# Load .env
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    print("python-dotenv not installed. Run: pip install python-dotenv")
+from reportlab.platypus import SimpleDocTemplate, Paragraph
+from reportlab.lib.styles import getSampleStyleSheet
 
 
 # =========================================================
-# APP CONFIG
+# FLASK APP
 # =========================================================
 
 app = Flask(__name__)
 
-app.secret_key = os.getenv(
-    "FLASK_SECRET_KEY",
-    "change-this-secret-key"
+app.secret_key = "construction_safety_secret_key"
+
+
+# =========================================================
+# ADMIN LOGIN
+# =========================================================
+
+ADMIN_USER = "admin"
+
+ADMIN_PASS_HASH = generate_password_hash("1234")
+
+
+# =========================================================
+# ALERT CONFIG
+# =========================================================
+# Use environment variables for your credentials.
+#
+# Example .env:
+#
+# BOT_TOKEN=your_token
+# CHAT_ID=your_chat_id
+# EMAIL_SENDER=your_email
+# EMAIL_PASSWORD=your_app_password
+# EMAIL_RECEIVER=receiver_email
+#
+# Do NOT put passwords directly into GitHub.
+
+BOT_TOKEN = os.getenv(
+    "BOT_TOKEN",
+    ""
 )
 
-ADMIN_USER = os.getenv("ADMIN_USER", "admin")
-
-ADMIN_PASSWORD = os.getenv(
-    "ADMIN_PASSWORD",
-    "change-this-admin-password"
+CHAT_ID = os.getenv(
+    "CHAT_ID",
+    ""
 )
 
-ADMIN_PASS_HASH = generate_password_hash(ADMIN_PASSWORD)
+EMAIL_SENDER = os.getenv(
+    "EMAIL_SENDER",
+    ""
+)
+
+EMAIL_PASSWORD = os.getenv(
+    "EMAIL_PASSWORD",
+    ""
+)
+
+EMAIL_RECEIVER = os.getenv(
+    "EMAIL_RECEIVER",
+    ""
+)
 
 
 # =========================================================
-# TELEGRAM / EMAIL CONFIG
+# TELEGRAM ALERT
 # =========================================================
 
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
-
-EMAIL_SENDER = os.getenv("EMAIL_SENDER", "")
-EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD", "")
-EMAIL_RECEIVER = os.getenv("EMAIL_RECEIVER", "")
-
-
-# =========================================================
-# ALERT FUNCTIONS
-# =========================================================
-
-def send_alert(msg):
-    """
-    Send Telegram alert.
-    """
+def send_alert(message):
 
     if not BOT_TOKEN or not CHAT_ID:
-        print("Telegram credentials not configured.")
         return
 
     try:
-        url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
-        response = requests.post(
-            url,
+        requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
             data={
                 "chat_id": CHAT_ID,
-                "text": msg
+                "text": message
             },
-            timeout=10
+            timeout=5
         )
 
-        if response.status_code != 200:
-            print("Telegram error:", response.text)
-
     except Exception as e:
-        print("Telegram error:", e)
+
+        print(
+            "Telegram error:",
+            e
+        )
 
 
-def send_email_alert(msg):
-    """
-    Send email alert.
-    """
+# =========================================================
+# EMAIL ALERT
+# =========================================================
 
-    if not EMAIL_SENDER or not EMAIL_PASSWORD or not EMAIL_RECEIVER:
-        print("Email credentials not configured.")
+def send_email_alert(message):
+
+    if (
+        not EMAIL_SENDER
+        or not EMAIL_PASSWORD
+        or not EMAIL_RECEIVER
+    ):
+
         return
 
     try:
-        message = MIMEText(msg)
 
-        message["Subject"] = "🚨 Construction Safety Alert"
-        message["From"] = EMAIL_SENDER
-        message["To"] = EMAIL_RECEIVER
+        email = MIMEText(
+            message
+        )
+
+        email["Subject"] = (
+            "Construction Safety Alert"
+        )
+
+        email["From"] = (
+            EMAIL_SENDER
+        )
+
+        email["To"] = (
+            EMAIL_RECEIVER
+        )
+
 
         server = smtplib.SMTP(
             "smtp.gmail.com",
@@ -137,74 +155,173 @@ def send_email_alert(msg):
         server.sendmail(
             EMAIL_SENDER,
             EMAIL_RECEIVER,
-            message.as_string()
+            email.as_string()
         )
 
         server.quit()
 
+
     except Exception as e:
-        print("Email error:", e)
+
+        print(
+            "Email error:",
+            e
+        )
 
 
 # =========================================================
-# MODELS
+# LOAD YOLO MODELS
 # =========================================================
 
-print("Loading YOLO models...")
+print("")
+print(
+    "Loading YOLO models..."
+)
 
-person_model = YOLO("yolov8n.pt")
+person_model = YOLO(
+    "yolov8n.pt"
+)
 
 ppe_model = YOLO(
     "runs/detect/train-5/weights/best.pt"
 )
 
-tracker = DeepSort(
-    max_age=50,
-    n_init=3,
-    max_cosine_distance=0.3
+print(
+    "YOLO models loaded."
 )
 
-print("Models loaded successfully.")
+
+# =========================================================
+# DEEPSORT
+# =========================================================
+
+tracker = DeepSort(
+
+    max_age=30,
+
+    n_init=2,
+
+    max_cosine_distance=0.3
+)
 
 
 # =========================================================
 # CAMERA
 # =========================================================
 
-camera_index = 0
+cap = cv2.VideoCapture(0)
 
-cap = cv2.VideoCapture(camera_index)
+cap.set(
+    cv2.CAP_PROP_FRAME_WIDTH,
+    640
+)
 
-cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+cap.set(
+    cv2.CAP_PROP_FRAME_HEIGHT,
+    480
+)
 
-cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+cap.set(
+    cv2.CAP_PROP_BUFFERSIZE,
+    1
+
+
+)
 
 
 # =========================================================
-# GLOBAL VARIABLES
+# GLOBAL STATS
 # =========================================================
 
 stats = {
+
     "person": 0,
+
     "helmet": False,
+
     "vest": False,
+
     "risk": 0,
+
     "heart": 0,
+
     "confidence": 0,
+
     "workers": 0,
+
     "danger": False,
-    "zone": False
+
+    "zone": False,
+
+    # IoT
+    "iot_heart": 0,
+
+    "iot_average_bpm": 0,
+
+    "iot_acceleration": 0,
+
+    "iot_accel_x": 0,
+
+    "iot_accel_y": 0,
+
+    "iot_accel_z": 0,
+
+    "iot_status": "NO DATA",
+
+    "iot_connected": False
+
 }
 
+
+# =========================================================
+# ESP32 IoT DATA
+# =========================================================
+
+iot_data = {
+
+    "worker_id": "Worker_01",
+
+    "heart_rate": 0,
+
+    "average_bpm": 0,
+
+    "acceleration": 0,
+
+    "accel_x": 0,
+
+    "accel_y": 0,
+
+    "accel_z": 0,
+
+    "status": "NO DATA",
+
+    "last_update": 0
+}
+
+
+# =========================================================
+# HISTORY
+# =========================================================
+
 risk_history = []
+
 heart_history = []
+
+
+# =========================================================
+# TRACKING
+# =========================================================
 
 id_memory = {}
 
 track_paths = {}
 
 fall_state = {}
+
+
+# =========================================================
+# PERFORMANCE
+# =========================================================
 
 fps = 0
 
@@ -214,61 +331,376 @@ last_alert_time = 0
 
 frame_count = 0
 
-LOG_FILE = "alerts.txt"
+
+# =========================================================
+# CACHED PERSON DETECTIONS
+# =========================================================
+
+cached_person_detections = []
+
+
+# =========================================================
+# CACHED PPE DETECTIONS
+# =========================================================
+
+cached_ppe_detections = []
 
 
 # =========================================================
 # LOG FILE
 # =========================================================
 
+LOG_FILE = "alerts.txt"
+
 if not os.path.exists(LOG_FILE):
 
-    with open(LOG_FILE, "w") as f:
-        pass
+    open(
+        LOG_FILE,
+        "w"
+    ).close()
 
 
-def log_alert(msg):
+# =========================================================
+# LOG
+# =========================================================
+
+def log_alert(message):
 
     try:
 
         with open(
             LOG_FILE,
-            "a",
-            encoding="utf-8"
-        ) as f:
+            "a"
+        ) as file:
 
-            f.write(
-                f"{datetime.now()} - {msg}\n"
+            file.write(
+                f"{datetime.now()} - {message}\n"
             )
 
     except Exception as e:
 
-        print("Log error:", e)
+        print(
+            "Log error:",
+            e
+        )
 
 
 # =========================================================
-# VIDEO GENERATION
+# CHECK PPE DETECTION
+# =========================================================
+
+def run_ppe_detection(frame):
+
+    detections = []
+
+    try:
+
+        results = ppe_model(
+
+            frame,
+
+            verbose=False,
+
+            conf=0.25,
+
+            imgsz=416
+
+        )
+
+
+        for result in results:
+
+            for box in result.boxes:
+
+                class_id = int(
+                    box.cls[0]
+                )
+
+                confidence = float(
+                    box.conf[0]
+                )
+
+                label = str(
+                    ppe_model.names[
+                        class_id
+                    ]
+                ).lower()
+
+
+                x1, y1, x2, y2 = map(
+                    int,
+                    box.xyxy[0]
+                )
+
+
+                detections.append({
+
+                    "label": label,
+
+                    "confidence":
+                        confidence,
+
+                    "box": (
+                        x1,
+                        y1,
+                        x2,
+                        y2
+                    )
+
+                })
+
+
+        return detections
+
+
+    except Exception as e:
+
+        print(
+            "PPE detection error:",
+            e
+        )
+
+        return []
+
+
+# =========================================================
+# CHECK WHETHER PPE BELONGS TO WORKER
+# =========================================================
+
+def get_worker_ppe(
+    worker_box,
+    ppe_detections
+):
+
+    left, top, right, bottom = (
+        worker_box
+    )
+
+
+    worker_width = max(
+        1,
+        right - left
+    )
+
+    worker_height = max(
+        1,
+        bottom - top
+    )
+
+
+    helmet = False
+
+    vest = False
+
+    helmet_confidence = 0
+
+    vest_confidence = 0
+
+
+    for detection in ppe_detections:
+
+        label = detection[
+            "label"
+        ]
+
+        confidence = detection[
+            "confidence"
+        ]
+
+        px1, py1, px2, py2 = (
+            detection["box"]
+        )
+
+
+        # =================================================
+        # PPE CENTER
+        # =================================================
+
+        ppe_center_x = (
+            px1 + px2
+        ) // 2
+
+        ppe_center_y = (
+            py1 + py2
+        ) // 2
+
+
+        # =================================================
+        # CHECK CENTER INSIDE WORKER
+        # =================================================
+
+        inside_worker = (
+
+            left
+            <=
+            ppe_center_x
+            <=
+            right
+
+            and
+
+            top
+            <=
+            ppe_center_y
+            <=
+            bottom
+
+        )
+
+
+        if not inside_worker:
+
+            continue
+
+
+        # =================================================
+        # HELMET
+        # =================================================
+
+        is_helmet = (
+
+            "helmet" in label
+
+            or
+
+            "hardhat" in label
+
+            or
+
+            "hard_hat" in label
+
+        )
+
+
+        if is_helmet:
+
+            # Helmet should be in upper
+            # half of worker.
+
+            helmet_region = (
+
+                top
+                +
+                int(
+                    worker_height
+                    *
+                    0.55
+                )
+
+            )
+
+
+            if (
+                ppe_center_y
+                <=
+                helmet_region
+            ):
+
+                if (
+                    confidence
+                    >
+                    helmet_confidence
+                ):
+
+                    helmet = True
+
+                    helmet_confidence = (
+                        confidence
+                    )
+
+
+        # =================================================
+        # VEST
+        # =================================================
+
+        is_vest = (
+
+            "vest" in label
+
+            or
+
+            "jacket" in label
+
+        )
+
+
+        if is_vest:
+
+            vest_region = (
+
+                top
+                +
+                int(
+                    worker_height
+                    *
+                    0.25
+                )
+
+            )
+
+
+            if (
+                ppe_center_y
+                >=
+                vest_region
+            ):
+
+                if (
+                    confidence
+                    >
+                    vest_confidence
+                ):
+
+                    vest = True
+
+                    vest_confidence = (
+                        confidence
+                    )
+
+
+    return (
+        helmet,
+        vest,
+        helmet_confidence,
+        vest_confidence
+    )
+
+
+# =========================================================
+# VIDEO STREAM
 # =========================================================
 
 def generate_frames():
 
     global stats
+
     global last_alert_time
+
     global fps
+
     global fps_last
+
     global frame_count
+
+    global cached_person_detections
+
+    global cached_ppe_detections
+
 
     while True:
 
-        start_time = time.time()
+        # =================================================
+        # CAMERA READ
+        # =================================================
 
         ret, frame = cap.read()
 
+
         if not ret:
 
-            print("Camera frame could not be read.")
-
-            time.sleep(0.2)
+            time.sleep(
+                0.01
+            )
 
             continue
 
@@ -276,192 +708,178 @@ def generate_frames():
         frame_count += 1
 
 
-        # -----------------------------------------
-        # Resize for faster processing
-        # -----------------------------------------
+        # =================================================
+        # RESIZE
+        # =================================================
 
         frame = cv2.resize(
+
             frame,
-            (640, 480)
-        )
 
-
-        # -----------------------------------------
-        # PERSON DETECTION
-        # -----------------------------------------
-
-        person_results = person_model(
-            frame,
-            verbose=False
-        )
-
-
-        # -----------------------------------------
-        # PPE DETECTION
-        # Every 4th frame to reduce lag
-        # -----------------------------------------
-
-        if frame_count % 4 == 0:
-
-            ppe_results = ppe_model(
-                frame,
-                verbose=False
+            (
+                480,
+                360
             )
 
-        else:
-
-            ppe_results = []
-
-
-        detections = []
-
-        helmet = False
-
-        vest = False
-
-        zone = False
-
-        confidence_values = []
-
-
-        # =====================================================
-        # PERSON DETECTION
-        # =====================================================
-
-        for result in person_results:
-
-            for box in result.boxes:
-
-                try:
-
-                    class_id = int(
-                        box.cls[0]
-                    )
-
-                    label = person_model.names[
-                        class_id
-                    ]
-
-                    confidence = float(
-                        box.conf[0]
-                    )
-
-                    confidence_values.append(
-                        confidence
-                    )
-
-                    if label != "person":
-
-                        continue
-
-
-                    x1, y1, x2, y2 = map(
-                        int,
-                        box.xyxy[0]
-                    )
-
-
-                    width = x2 - x1
-
-                    height = y2 - y1
-
-
-                    # Ignore extremely small detections
-
-                    if height < 70:
-
-                        continue
-
-
-                    detections.append(
-                        (
-                            [
-                                x1,
-                                y1,
-                                width,
-                                height
-                            ],
-                            confidence,
-                            "person"
-                        )
-                    )
-
-
-                    # Danger zone near top
-
-                    if y1 < 120:
-
-                        zone = True
-
-
-                except Exception:
-
-                    continue
-
-
-        # =====================================================
-        # PPE DETECTION
-        # =====================================================
-
-        for result in ppe_results:
-
-            for box in result.boxes:
-
-                try:
-
-                    class_id = int(
-                        box.cls[0]
-                    )
-
-                    label = str(
-                        ppe_model.names[class_id]
-                    ).lower()
-
-
-                    confidence = float(
-                        box.conf[0]
-                    )
-
-
-                    # Ignore weak detections
-
-                    if confidence < 0.40:
-
-                        continue
-
-
-                    if "helmet" in label:
-
-                        helmet = True
-
-
-                    elif (
-                        "vest" in label
-                        or "jacket" in label
-                    ):
-
-                        vest = True
-
-
-                except Exception:
-
-                    continue
-
-
-        # =====================================================
-        # DEEPSORT TRACKING
-        # =====================================================
-
-        tracks = tracker.update_tracks(
-            detections,
-            frame=frame
         )
 
 
-        person = 0
+        # =================================================
+        # PERSON YOLO
+        # =================================================
+        #
+        # Run every 2nd frame.
+        # DeepSORT handles tracking between detections.
+        #
+
+        if (
+            frame_count % 2
+            == 0
+        ):
+
+            cached_person_detections = []
+
+
+            try:
+
+                person_results = (
+                    person_model(
+
+                        frame,
+
+                        verbose=False,
+
+                        conf=0.35,
+
+                        imgsz=416
+
+                    )
+                )
+
+
+                for result in person_results:
+
+                    for box in result.boxes:
+
+                        class_id = int(
+                            box.cls[0]
+                        )
+
+                        label = (
+                            person_model
+                            .names[
+                                class_id
+                            ]
+                            .lower()
+                        )
+
+
+                        if label != "person":
+
+                            continue
+
+
+                        confidence = float(
+                            box.conf[0]
+                        )
+
+
+                        x1, y1, x2, y2 = map(
+                            int,
+                            box.xyxy[0]
+                        )
+
+
+                        width = (
+                            x2 - x1
+                        )
+
+                        height = (
+                            y2 - y1
+                        )
+
+
+                        # Ignore tiny detections
+
+                        if height < 50:
+
+                            continue
+
+
+                        cached_person_detections.append(
+
+                            (
+
+                                [
+                                    x1,
+                                    y1,
+                                    width,
+                                    height
+                                ],
+
+                                confidence,
+
+                                "person"
+
+                            )
+
+                        )
+
+
+            except Exception as e:
+
+                print(
+                    "Person detection error:",
+                    e
+                )
+
+
+        # =================================================
+        # PPE YOLO
+        # =================================================
+        #
+        # Run every 2nd frame.
+        #
+
+        if (
+            frame_count % 2
+            == 0
+        ):
+
+            cached_ppe_detections = (
+                run_ppe_detection(
+                    frame
+                )
+            )
+
+
+        # =================================================
+        # DEEPSORT
+        # =================================================
+
+        tracks = tracker.update_tracks(
+
+            cached_person_detections,
+
+            frame=frame
+
+        )
+
+
+        person_count = 0
 
         fall_any = False
 
+        any_helmet = False
+
+        any_vest = False
+
+        confidence_list = []
+
+
+        # =================================================
+        # WORKERS
+        # =================================================
 
         for track in tracks:
 
@@ -473,83 +891,207 @@ def generate_frames():
             track_id = track.track_id
 
 
-            try:
-
-                left, top, right, bottom = map(
-                    int,
-                    track.to_ltrb()
-                )
-
-            except Exception:
-
-                continue
-
-
-            width = right - left
-
-            height = bottom - top
-
-
-            if width <= 0 or height <= 0:
-
-                continue
-
-
             # =================================================
-            # STABILIZE TRACK BOX
+            # WORKER BOX
             # =================================================
 
-            if track_id in id_memory:
+            left, top, right, bottom = map(
 
-                old_left, old_top = id_memory[
-                    track_id
-                ]
+                int,
 
-                left = int(
-                    0.75 * old_left
-                    + 0.25 * left
-                )
+                track.to_ltrb()
 
-                top = int(
-                    0.75 * old_top
-                    + 0.25 * top
-                )
+            )
 
 
-            id_memory[track_id] = (
-                left,
-                top
+            width = max(
+
+                1,
+
+                right - left
+
+            )
+
+
+            height = max(
+
+                1,
+
+                bottom - top
+
             )
 
 
             # =================================================
-            # CENTER POINT
+            # SMOOTH POSITION
             # =================================================
 
-            center_x = left + width // 2
+            if track_id in id_memory:
 
-            center_y = top + height // 2
+                old_left, old_top = (
+                    id_memory[
+                        track_id
+                    ]
+                )
+
+
+                left = int(
+
+                    0.75
+                    *
+                    old_left
+
+                    +
+
+                    0.25
+                    *
+                    left
+
+                )
+
+
+                top = int(
+
+                    0.75
+                    *
+                    old_top
+
+                    +
+
+                    0.25
+                    *
+                    top
+
+                )
+
+
+            id_memory[
+                track_id
+            ] = (
+
+                left,
+
+                top
+
+            )
 
 
             # =================================================
-            # WORKER PATH
+            # CENTER
+            # =================================================
+
+            center_x = (
+                left
+                +
+                width // 2
+            )
+
+            center_y = (
+                top
+                +
+                height // 2
+            )
+
+
+            # =================================================
+            # TRACK PATH
             # =================================================
 
             if track_id not in track_paths:
 
-                track_paths[track_id] = deque(
-                    maxlen=25
+                track_paths[
+                    track_id
+                ] = deque(
+                    maxlen=15
                 )
 
 
             track_paths[
                 track_id
             ].append(
+
                 (
                     center_x,
                     center_y
                 )
+
             )
+
+
+            path = track_paths[
+                track_id
+            ]
+
+
+            for i in range(
+                1,
+                len(path)
+            ):
+
+                cv2.line(
+
+                    frame,
+
+                    path[i - 1],
+
+                    path[i],
+
+                    (255, 200, 0),
+
+                    1
+
+                )
+
+
+            # =================================================
+            # WORKER-SPECIFIC PPE
+            # =================================================
+
+            (
+                worker_helmet,
+                worker_vest,
+                helmet_conf,
+                vest_conf
+            ) = get_worker_ppe(
+
+                (
+                    left,
+                    top,
+                    right,
+                    bottom
+                ),
+
+                cached_ppe_detections
+
+            )
+
+
+            # =================================================
+            # FRAME PPE STATUS
+            # =================================================
+
+            if worker_helmet:
+
+                any_helmet = True
+
+
+            if worker_vest:
+
+                any_vest = True
+
+
+            if helmet_conf > 0:
+
+                confidence_list.append(
+                    helmet_conf
+                )
+
+
+            if vest_conf > 0:
+
+                confidence_list.append(
+                    vest_conf
+                )
 
 
             # =================================================
@@ -558,9 +1100,16 @@ def generate_frames():
 
             if track_id not in fall_state:
 
-                fall_state[track_id] = {
-                    "y": center_y,
-                    "count": 0
+                fall_state[
+                    track_id
+                ] = {
+
+                    "y":
+                        center_y,
+
+                    "count":
+                        0
+
                 }
 
 
@@ -569,7 +1118,13 @@ def generate_frames():
             ]["y"]
 
 
-            movement_y = previous_y - center_y
+            movement_y = (
+
+                previous_y
+                -
+                center_y
+
+            )
 
 
             fall_state[
@@ -578,35 +1133,61 @@ def generate_frames():
 
 
             aspect_ratio = (
-                width / max(height, 1)
+
+                width
+                /
+                max(
+                    height,
+                    1
+                )
+
             )
 
 
             if (
-                aspect_ratio > 1.20
-                or movement_y > 25
+
+                aspect_ratio
+                >
+                1.35
+
+                or
+
+                movement_y
+                >
+                30
+
             ):
 
                 fall_state[
                     track_id
                 ]["count"] += 1
 
+
             else:
 
                 fall_state[
                     track_id
                 ]["count"] = max(
+
                     0,
+
                     fall_state[
                         track_id
-                    ]["count"] - 1
+                    ]["count"]
+                    -
+                    1
+
                 )
 
 
             falling = (
+
                 fall_state[
                     track_id
-                ]["count"] >= 3
+                ]["count"]
+                >=
+                4
+
             )
 
 
@@ -615,12 +1196,18 @@ def generate_frames():
                 fall_any = True
 
 
-            person += 1
+            person_count += 1
 
 
             # =================================================
             # BOX COLOR
             # =================================================
+            #
+            # GREEN = HELMET
+            # RED   = NO HELMET
+            #
+            # Fall always overrides to RED.
+            #
 
             if falling:
 
@@ -630,20 +1217,20 @@ def generate_frames():
                     255
                 )
 
-            elif not helmet or not vest:
+            elif worker_helmet:
 
                 box_color = (
                     0,
-                    165,
-                    255
+                    255,
+                    0
                 )
 
             else:
 
                 box_color = (
                     0,
-                    255,
-                    0
+                    0,
+                    255
                 )
 
 
@@ -652,35 +1239,136 @@ def generate_frames():
             # =================================================
 
             cv2.rectangle(
+
                 frame,
+
                 (
                     left,
                     top
                 ),
+
                 (
                     right,
                     bottom
                 ),
+
                 box_color,
+
                 2
+
             )
 
 
             # =================================================
-            # WORKER ID
+            # ID
             # =================================================
 
             cv2.putText(
+
                 frame,
+
                 f"ID {track_id}",
+
                 (
                     left,
-                    max(20, top - 10)
+                    max(
+                        20,
+                        top - 10
+                    )
                 ),
+
                 cv2.FONT_HERSHEY_SIMPLEX,
+
                 0.55,
+
                 box_color,
+
                 2
+
+            )
+
+
+            # =================================================
+            # HELMET TEXT
+            # =================================================
+
+            if worker_helmet:
+
+                helmet_text = (
+                    "HELMET: YES"
+                )
+
+            else:
+
+                helmet_text = (
+                    "HELMET: NO"
+                )
+
+
+            cv2.putText(
+
+                frame,
+
+                helmet_text,
+
+                (
+                    left,
+                    min(
+                        335,
+                        bottom + 18
+                    )
+                ),
+
+                cv2.FONT_HERSHEY_SIMPLEX,
+
+                0.43,
+
+                box_color,
+
+                1
+
+            )
+
+
+            # =================================================
+            # VEST TEXT
+            # =================================================
+
+            if worker_vest:
+
+                vest_text = (
+                    "VEST: YES"
+                )
+
+            else:
+
+                vest_text = (
+                    "VEST: NO"
+                )
+
+
+            cv2.putText(
+
+                frame,
+
+                vest_text,
+
+                (
+                    left,
+                    min(
+                        355,
+                        bottom + 35
+                    )
+                ),
+
+                cv2.FONT_HERSHEY_SIMPLEX,
+
+                0.43,
+
+                box_color,
+
+                1
+
             )
 
 
@@ -691,69 +1379,185 @@ def generate_frames():
             if falling:
 
                 cv2.putText(
+
                     frame,
+
                     "FALL DETECTED",
+
                     (
                         left,
-                        min(
-                            frame.shape[0] - 10,
-                            bottom + 20
+                        max(
+                            20,
+                            top - 30
                         )
                     ),
+
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55,
+
+                    0.5,
+
                     (
                         0,
                         0,
                         255
                     ),
+
                     2
+
                 )
 
 
-        # =====================================================
+        # =================================================
+        # ZONE
+        # =================================================
+
+        zone = False
+
+
+        for detection in cached_person_detections:
+
+            bbox = detection[0]
+
+            y1 = bbox[1]
+
+
+            if y1 < 100:
+
+                zone = True
+
+                break
+
+
+        # =================================================
         # HEART RATE
-        # =====================================================
+        # =================================================
 
-        heart = random.randint(
-            70,
-            110
-        )
+        heart = 0
 
 
-        # =====================================================
-        # RISK CALCULATION
-        # =====================================================
+        if (
+            iot_data[
+                "heart_rate"
+            ]
+            >
+            0
+        ):
+
+            heart = (
+                iot_data[
+                    "heart_rate"
+                ]
+            )
+
+
+        # =================================================
+        # IOT CONNECTION
+        # =================================================
+
+        if (
+
+            iot_data[
+                "last_update"
+            ]
+            >
+            0
+
+            and
+
+            (
+                time.time()
+                -
+                iot_data[
+                    "last_update"
+                ]
+            )
+            <
+            10
+
+        ):
+
+            iot_connected = True
+
+        else:
+
+            iot_connected = False
+
+
+        stats[
+            "iot_connected"
+        ] = iot_connected
+
+
+        # =================================================
+        # RISK SCORE
+        # =================================================
 
         risk = 0
 
 
-        if person > 0 and not helmet:
+        # No helmet
+        if (
+
+            person_count
+            >
+            0
+
+            and
+
+            not any_helmet
+
+        ):
 
             risk += 3
 
 
-        if person > 0 and not vest:
+        # No vest
+        if (
+
+            person_count
+            >
+            0
+
+            and
+
+            not any_vest
+
+        ):
 
             risk += 3
 
 
+        # High heart rate
         if heart > 100:
 
             risk += 2
 
 
+        # Zone
         if zone:
 
             risk += 3
 
 
+        # Camera fall
         if fall_any:
 
             risk += 5
 
 
-        # Limit risk
+        # IoT fall
+        if (
+
+            iot_data[
+                "status"
+            ]
+            ==
+            "POSSIBLE FALL"
+
+        ):
+
+            risk += 5
+
 
         risk = min(
             risk,
@@ -761,54 +1565,92 @@ def generate_frames():
         )
 
 
-        # =====================================================
+        # =================================================
         # ALERT
-        # =====================================================
+        # =================================================
 
         current_time = time.time()
 
 
         if (
+
             risk >= 7
-            and current_time - last_alert_time >= 10
+
+            and
+
+            current_time
+            -
+            last_alert_time
+            >
+            10
+
         ):
 
             alert_message = (
-                f"🚨 HIGH RISK DETECTED\n"
-                f"Risk Level: {risk}/10\n"
-                f"Workers: {person}\n"
-                f"Helmet: {'YES' if helmet else 'NO'}\n"
-                f"Vest: {'YES' if vest else 'NO'}\n"
-                f"Heart Rate: {heart} BPM\n"
-                f"Fall Detected: "
-                f"{'YES' if fall_any else 'NO'}"
+
+                "🚨 CONSTRUCTION SAFETY ALERT\n\n"
+
+                f"Risk Score: {risk}/10\n"
+
+                f"Workers: {person_count}\n"
+
+                f"Helmet detected: "
+                f"{'YES' if any_helmet else 'NO'}\n"
+
+                f"Vest detected: "
+                f"{'YES' if any_vest else 'NO'}\n"
+
+                f"Heart Rate: "
+                f"{heart:.1f} BPM\n"
+
+                f"Fall detected: "
+                f"{'YES' if fall_any else 'NO'}\n"
+
+                f"IoT Status: "
+                f"{iot_data['status']}"
+
             )
 
 
             log_alert(
-                alert_message.replace(
-                    "\n",
-                    " | "
-                )
-            )
-
-
-            send_alert(
                 alert_message
             )
 
 
-            send_email_alert(
-                alert_message
+            threading.Thread(
+
+                target=send_alert,
+
+                args=(
+                    alert_message,
+                ),
+
+                daemon=True
+
+            ).start()
+
+
+            threading.Thread(
+
+                target=send_email_alert,
+
+                args=(
+                    alert_message,
+                ),
+
+                daemon=True
+
+            ).start()
+
+
+            last_alert_time = (
+                current_time
             )
 
 
-            last_alert_time = current_time
-
-
-        # =====================================================
+        # =================================================
         # HISTORY
-        # =====================================================
+        # =================================================
 
         risk_history.append(
             risk
@@ -819,27 +1661,31 @@ def generate_frames():
         )
 
 
-        if len(risk_history) > 30:
+        if len(
+            risk_history
+        ) > 30:
 
             risk_history.pop(0)
-
-
-        if len(heart_history) > 30:
 
             heart_history.pop(0)
 
 
-        # =====================================================
+        # =================================================
         # CONFIDENCE
-        # =====================================================
+        # =================================================
 
-        if confidence_values:
+        if confidence_list:
 
-            average_confidence = int(
-                (
-                    sum(confidence_values)
-                    / len(confidence_values)
-                ) * 100
+            average_confidence = (
+
+                sum(
+                    confidence_list
+                )
+                /
+                len(
+                    confidence_list
+                )
+
             )
 
         else:
@@ -847,47 +1693,112 @@ def generate_frames():
             average_confidence = 0
 
 
-        # =====================================================
+        # =================================================
         # UPDATE STATS
-        # =====================================================
+        # =================================================
 
         stats.update({
 
-            "person": person,
+            "person":
+                person_count,
 
-            "helmet": helmet,
+            "helmet":
+                any_helmet,
 
-            "vest": vest,
+            "vest":
+                any_vest,
 
-            "risk": risk,
+            "risk":
+                risk,
 
-            "heart": heart,
+            "heart":
+                heart,
 
-            "confidence": average_confidence,
+            "confidence":
+                int(
+                    average_confidence
+                    *
+                    100
+                ),
 
-            "workers": person,
+            "workers":
+                person_count,
 
-            "danger": fall_any,
+            "danger":
+                (
+                    fall_any
+                    or
+                    iot_data[
+                        "status"
+                    ]
+                    ==
+                    "POSSIBLE FALL"
+                ),
 
-            "zone": zone
+            "zone":
+                zone,
+
+            "iot_heart":
+                iot_data[
+                    "heart_rate"
+                ],
+
+            "iot_average_bpm":
+                iot_data[
+                    "average_bpm"
+                ],
+
+            "iot_acceleration":
+                iot_data[
+                    "acceleration"
+                ],
+
+            "iot_accel_x":
+                iot_data[
+                    "accel_x"
+                ],
+
+            "iot_accel_y":
+                iot_data[
+                    "accel_y"
+                ],
+
+            "iot_accel_z":
+                iot_data[
+                    "accel_z"
+                ],
+
+            "iot_status":
+                iot_data[
+                    "status"
+                ]
 
         })
 
 
-        # =====================================================
+        # =================================================
         # FPS
-        # =====================================================
+        # =================================================
 
-        now = time.time()
+        current_time = time.time()
 
 
-        if fps_last:
+        if fps_last > 0:
 
-            delta = now - fps_last
+            dt = (
 
-            if delta > 0:
+                current_time
+                -
+                fps_last
 
-                current_fps = 1 / delta
+            )
+
+
+            if dt > 0:
+
+                current_fps = (
+                    1 / dt
+                )
 
 
                 if fps == 0:
@@ -897,43 +1808,226 @@ def generate_frames():
                 else:
 
                     fps = (
+
                         0.8 * fps
-                        + 0.2 * current_fps
+
+                        +
+
+                        0.2 * current_fps
+
                     )
 
 
-        fps_last = now
+        fps_last = (
+            current_time
+        )
 
+
+        # =================================================
+        # DISPLAY FPS
+        # =================================================
 
         cv2.putText(
+
             frame,
+
             f"FPS: {int(fps)}",
+
             (
                 10,
-                25
+                22
             ),
+
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.65,
+
+            0.6,
+
             (
                 0,
                 255,
                 0
             ),
+
             2
+
         )
 
 
-        # =====================================================
-        # ENCODE FRAME
-        # =====================================================
+        # =================================================
+        # DISPLAY WORKERS
+        # =================================================
+
+        cv2.putText(
+
+            frame,
+
+            f"Workers: {person_count}",
+
+            (
+                10,
+                48
+            ),
+
+            cv2.FONT_HERSHEY_SIMPLEX,
+
+            0.55,
+
+            (
+                255,
+                255,
+                255
+            ),
+
+            2
+
+        )
+
+
+        # =================================================
+        # DISPLAY PPE
+        # =================================================
+
+        if (
+
+            person_count > 0
+
+            and
+
+            any_helmet
+
+        ):
+
+            ppe_text = (
+                "HELMET DETECTED"
+            )
+
+        elif person_count > 0:
+
+            ppe_text = (
+                "NO HELMET"
+            )
+
+        else:
+
+            ppe_text = (
+                "NO WORKER"
+            )
+
+
+        cv2.putText(
+
+            frame,
+
+            ppe_text,
+
+            (
+                10,
+                73
+            ),
+
+            cv2.FONT_HERSHEY_SIMPLEX,
+
+            0.55,
+
+            (
+
+                0,
+                255,
+                0
+
+            )
+            if any_helmet
+
+            else (
+
+                0,
+                0,
+                255
+
+            ),
+
+            2
+
+        )
+
+
+        # =================================================
+        # IOT DISPLAY
+        # =================================================
+
+        if iot_connected:
+
+            cv2.putText(
+
+                frame,
+
+                f"IoT BPM: {heart:.1f}",
+
+                (
+                    10,
+                    98
+                ),
+
+                cv2.FONT_HERSHEY_SIMPLEX,
+
+                0.5,
+
+                (
+                    255,
+                    255,
+                    255
+                ),
+
+                2
+
+            )
+
+        else:
+
+            cv2.putText(
+
+                frame,
+
+                "IoT: DISCONNECTED",
+
+                (
+                    10,
+                    98
+                ),
+
+                cv2.FONT_HERSHEY_SIMPLEX,
+
+                0.5,
+
+                (
+                    0,
+                    0,
+                    255
+                ),
+
+                2
+
+            )
+
+
+        # =================================================
+        # JPEG ENCODE
+        # =================================================
 
         success, buffer = cv2.imencode(
+
             ".jpg",
+
             frame,
+
             [
+
                 cv2.IMWRITE_JPEG_QUALITY,
-                80
+
+                70
+
             ]
+
         )
 
 
@@ -942,32 +2036,35 @@ def generate_frames():
             continue
 
 
+        frame_bytes = (
+            buffer.tobytes()
+        )
+
+
+        # =================================================
+        # STREAM FRAME
+        # =================================================
+
         yield (
+
             b"--frame\r\n"
+
             b"Content-Type: image/jpeg\r\n\r\n"
-            + buffer.tobytes()
-            + b"\r\n"
+
+            +
+
+            frame_bytes
+
+            +
+
+            b"\r\n"
+
         )
 
 
-        # Small delay
-
-        processing_time = (
-            time.time() - start_time
+        time.sleep(
+            0.005
         )
-
-        if processing_time < 0.01:
-
-            time.sleep(0.01)
-
-
-# =========================================================
-# LOGIN CHECK
-# =========================================================
-
-def admin_required():
-
-    return "user" in session
 
 
 # =========================================================
@@ -989,9 +2086,11 @@ def home():
 @app.route("/analytics")
 def analytics():
 
-    if not admin_required():
+    if "user" not in session:
 
-        return redirect("/login")
+        return redirect(
+            "/login"
+        )
 
 
     return render_template(
@@ -1006,28 +2105,32 @@ def analytics():
 @app.route("/logs")
 def logs():
 
-    if not admin_required():
+    if "user" not in session:
 
-        return redirect("/login")
+        return redirect(
+            "/login"
+        )
 
 
-    lines = []
-
-
-    if os.path.exists(LOG_FILE):
+    try:
 
         with open(
-            LOG_FILE,
-            "r",
-            encoding="utf-8"
-        ) as f:
+            LOG_FILE
+        ) as file:
 
-            lines = f.readlines()
+            lines = file.readlines()
+
+    except:
+
+        lines = []
 
 
     return render_template(
+
         "logs.html",
+
         lines=lines[::-1]
+
     )
 
 
@@ -1038,19 +2141,7 @@ def logs():
 @app.route("/graph")
 def graph():
 
-    if not admin_required():
-
-        return jsonify({
-            "error": "Unauthorized"
-        }), 401
-
-
     def smooth(data):
-
-        if not data:
-
-            return []
-
 
         result = []
 
@@ -1059,23 +2150,24 @@ def graph():
             len(data)
         ):
 
-            start = max(
-                0,
-                i - 2
-            )
-
-            window = data[
-                start:i + 1
+            values = data[
+                max(
+                    0,
+                    i - 2
+                ):
+                i + 1
             ]
 
 
-            result.append(
-                round(
-                    sum(window)
-                    / len(window),
-                    2
+            if values:
+
+                result.append(
+
+                    sum(values)
+                    /
+                    len(values)
+
                 )
-            )
 
 
         return result
@@ -1083,69 +2175,32 @@ def graph():
 
     return jsonify({
 
-        "risk": smooth(
-            risk_history
-        ),
+        "risk":
+            smooth(
+                risk_history
+            ),
 
-        "heart": smooth(
-            heart_history
-        )
+        "heart":
+            smooth(
+                heart_history
+            )
 
     })
 
 
 # =========================================================
-# STATS API
-# =========================================================
-
-@app.route("/stats")
-def stats_api():
-
-    return jsonify(
-        stats
-    )
-
-
-# =========================================================
-# VIDEO
-# =========================================================
-
-@app.route("/video")
-def video():
-
-    return Response(
-        generate_frames(),
-        mimetype=(
-            "multipart/x-mixed-replace; "
-            "boundary=frame"
-        )
-    )
-
-
-# =========================================================
-# DOWNLOAD LOG REPORT
+# DOWNLOAD REPORT
 # =========================================================
 
 @app.route("/download_report")
 def download_report():
 
-    if not admin_required():
-
-        return redirect("/login")
-
-
-    if not os.path.exists(LOG_FILE):
-
-        open(
-            LOG_FILE,
-            "w"
-        ).close()
-
-
     return send_file(
+
         LOG_FILE,
-        as_attachment=True,
-        download_name="safety_logs.txt"
+
+        as_attachment=True
+
     )
 
 
@@ -1156,28 +2211,27 @@ def download_report():
 @app.route("/export_csv")
 def export_csv():
 
-    if not admin_required():
+    try:
 
-        return redirect("/login")
+        with open(
+            LOG_FILE
+        ) as file:
 
+            lines = file.readlines()
 
-    csv_file = "logs.csv"
+    except:
 
-
-    with open(
-        LOG_FILE,
-        "r",
-        encoding="utf-8"
-    ) as f:
-
-        lines = f.readlines()
+        lines = []
 
 
     with open(
-        csv_file,
+
+        "logs.csv",
+
         "w",
-        newline="",
-        encoding="utf-8"
+
+        newline=""
+
     ) as file:
 
         writer = csv.writer(
@@ -1185,10 +2239,12 @@ def export_csv():
         )
 
 
-        writer.writerow([
-            "Time",
-            "Message"
-        ])
+        writer.writerow(
+            [
+                "Time",
+                "Message"
+            ]
+        )
 
 
         for line in lines:
@@ -1201,16 +2257,17 @@ def export_csv():
 
             if len(parts) == 2:
 
-                writer.writerow([
-                    parts[0],
-                    parts[1].strip()
-                ])
+                writer.writerow(
+                    parts
+                )
 
 
     return send_file(
-        csv_file,
-        as_attachment=True,
-        download_name="safety_logs.csv"
+
+        "logs.csv",
+
+        as_attachment=True
+
     )
 
 
@@ -1221,112 +2278,63 @@ def export_csv():
 @app.route("/download_pdf")
 def download_pdf():
 
-    if not admin_required():
-
-        return redirect("/login")
+    pdf = "report.pdf"
 
 
-    if not REPORTLAB_AVAILABLE:
-
-        return (
-            "ReportLab is not installed. "
-            "Run: pip install reportlab",
-            500
-        )
-
-
-    pdf_file = "report.pdf"
-
-
-    doc = SimpleDocTemplate(
-        pdf_file
+    document = SimpleDocTemplate(
+        pdf
     )
 
 
-    styles = getSampleStyleSheet()
+    styles = (
+        getSampleStyleSheet()
+    )
 
 
     content = []
 
 
-    content.append(
-        Paragraph(
-            "Construction Safety Monitoring Report",
-            styles["Title"]
-        )
-    )
-
-
-    content.append(
-        Paragraph(
-            f"Generated: {datetime.now()}",
-            styles["Normal"]
-        )
-    )
-
-
-    content.append(
-        Paragraph(
-            "<br/>",
-            styles["Normal"]
-        )
-    )
-
-
-    if os.path.exists(LOG_FILE):
+    try:
 
         with open(
-            LOG_FILE,
-            "r",
-            encoding="utf-8"
-        ) as f:
+            LOG_FILE
+        ) as file:
 
-            for line in f:
+            lines = file.readlines()
 
-                safe_line = (
-                    line
-                    .replace(
-                        "&",
-                        "&amp;"
-                    )
-                    .replace(
-                        "<",
-                        "&lt;"
-                    )
-                    .replace(
-                        ">",
-                        "&gt;"
-                    )
-                )
+    except:
+
+        lines = []
 
 
-                content.append(
-                    Paragraph(
-                        safe_line,
-                        styles["Normal"]
-                    )
-                )
-
-
-    else:
+    for line in lines:
 
         content.append(
+
             Paragraph(
-                "No safety logs available.",
-                styles["Normal"]
+
+                line,
+
+                styles[
+                    "Normal"
+                ]
+
             )
+
         )
 
 
-    doc.build(
+    document.build(
         content
     )
 
 
     return send_file(
-        pdf_file,
-        as_attachment=True,
-        download_name="construction_safety_report.pdf"
+
+        pdf,
+
+        as_attachment=True
+
     )
 
 
@@ -1336,8 +2344,12 @@ def download_pdf():
 
 @app.route(
     "/login",
-    methods=["GET", "POST"]
+    methods=[
+        "GET",
+        "POST"
+    ]
 )
+
 def login():
 
     if request.method == "POST":
@@ -1345,8 +2357,7 @@ def login():
         username = request.form.get(
             "username",
             ""
-        ).strip()
-
+        )
 
         password = request.form.get(
             "password",
@@ -1355,22 +2366,31 @@ def login():
 
 
         if (
-            username == ADMIN_USER
-            and check_password_hash(
+
+            username
+            ==
+            ADMIN_USER
+
+            and
+
+            check_password_hash(
+
                 ADMIN_PASS_HASH,
+
                 password
+
             )
+
         ):
 
-            session["user"] = ADMIN_USER
+            session[
+                "user"
+            ] = ADMIN_USER
 
-            return redirect("/")
 
-
-        return render_template(
-            "login.html",
-            error="Invalid credentials"
-        )
+            return redirect(
+                "/"
+            )
 
 
     return render_template(
@@ -1385,7 +2405,11 @@ def login():
 @app.route("/logout")
 def logout():
 
-    session.clear()
+    session.pop(
+        "user",
+        None
+    )
+
 
     return redirect(
         "/login"
@@ -1393,93 +2417,387 @@ def logout():
 
 
 # =========================================================
-# CLEAR LOGS
+# VIDEO
 # =========================================================
 
-@app.route("/clear_logs")
-def clear_logs():
+@app.route("/video")
+def video():
 
-    if not admin_required():
+    return Response(
 
-        return redirect("/login")
+        generate_frames(),
 
+        mimetype=
+        "multipart/x-mixed-replace; boundary=frame"
 
-    with open(
-        LOG_FILE,
-        "w",
-        encoding="utf-8"
-    ) as f:
-
-        pass
-
-
-    return redirect(
-        "/logs"
     )
+
+
+# =========================================================
+# STATS
+# =========================================================
+
+@app.route("/stats")
+def stats_api():
+
+    return jsonify(
+        stats
+    )
+
+
+# =========================================================
+# ESP32 IOT API
+# =========================================================
+
+@app.route(
+    "/iot_data",
+    methods=["POST"]
+)
+
+def iot_data_api():
+
+    global iot_data
+
+
+    try:
+
+        data = request.get_json(
+            force=True
+        )
+
+
+        if not data:
+
+            return jsonify({
+
+                "success":
+                    False,
+
+                "error":
+                    "No JSON data received"
+
+            }), 400
+
+
+        # =================================================
+        # RECEIVE ESP32 DATA
+        # =================================================
+
+        iot_data[
+            "worker_id"
+        ] = str(
+
+            data.get(
+
+                "worker_id",
+
+                "Worker_01"
+
+            )
+
+        )
+
+
+        iot_data[
+            "heart_rate"
+        ] = float(
+
+            data.get(
+
+                "heart_rate",
+
+                0
+
+            )
+
+        )
+
+
+        iot_data[
+            "average_bpm"
+        ] = float(
+
+            data.get(
+
+                "average_bpm",
+
+                0
+
+            )
+
+        )
+
+
+        iot_data[
+            "acceleration"
+        ] = float(
+
+            data.get(
+
+                "acceleration",
+
+                0
+
+            )
+
+        )
+
+
+        iot_data[
+            "accel_x"
+        ] = float(
+
+            data.get(
+
+                "accel_x",
+
+                0
+
+            )
+
+        )
+
+
+        iot_data[
+            "accel_y"
+        ] = float(
+
+            data.get(
+
+                "accel_y",
+
+                0
+
+            )
+
+        )
+
+
+        iot_data[
+            "accel_z"
+        ] = float(
+
+            data.get(
+
+                "accel_z",
+
+                0
+
+            )
+
+        )
+
+
+        iot_data[
+            "status"
+        ] = str(
+
+            data.get(
+
+                "status",
+
+                "NORMAL"
+
+            )
+
+        )
+
+
+        iot_data[
+            "last_update"
+        ] = time.time()
+
+
+        # =================================================
+        # UPDATE DASHBOARD STATS
+        # =================================================
+
+        stats[
+            "iot_heart"
+        ] = iot_data[
+            "heart_rate"
+        ]
+
+
+        stats[
+            "iot_average_bpm"
+        ] = iot_data[
+            "average_bpm"
+        ]
+
+
+        stats[
+            "iot_acceleration"
+        ] = iot_data[
+            "acceleration"
+        ]
+
+
+        stats[
+            "iot_accel_x"
+        ] = iot_data[
+            "accel_x"
+        ]
+
+
+        stats[
+            "iot_accel_y"
+        ] = iot_data[
+            "accel_y"
+        ]
+
+
+        stats[
+            "iot_accel_z"
+        ] = iot_data[
+            "accel_z"
+        ]
+
+
+        stats[
+            "iot_status"
+        ] = iot_data[
+            "status"
+        ]
+
+
+        stats[
+            "iot_connected"
+        ] = True
+
+
+        if (
+            iot_data[
+                "heart_rate"
+            ]
+            >
+            0
+        ):
+
+            stats[
+                "heart"
+            ] = iot_data[
+                "heart_rate"
+            ]
+
+
+        if (
+
+            iot_data[
+                "status"
+            ]
+
+            ==
+
+            "POSSIBLE FALL"
+
+        ):
+
+            stats[
+                "danger"
+            ] = True
+
+
+        # =================================================
+        # TERMINAL OUTPUT
+        # =================================================
+
+        print("")
+        print(
+            "========== IoT DATA =========="
+        )
+
+        print(
+            "Worker:",
+            iot_data[
+                "worker_id"
+            ]
+        )
+
+        print(
+            "Heart Rate:",
+            iot_data[
+                "heart_rate"
+            ]
+        )
+
+        print(
+            "Average BPM:",
+            iot_data[
+                "average_bpm"
+            ]
+        )
+
+        print(
+            "Acceleration:",
+            iot_data[
+                "acceleration"
+            ]
+        )
+
+        print(
+            "Status:",
+            iot_data[
+                "status"
+            ]
+        )
+
+        print(
+            "=============================="
+        )
+
+        print("")
+
+
+        return jsonify({
+
+            "success":
+                True,
+
+            "message":
+                "IoT data received"
+
+        })
+
+
+    except Exception as e:
+
+        print(
+            "IoT data error:",
+            e
+        )
+
+
+        return jsonify({
+
+            "success":
+                False,
+
+            "error":
+                str(e)
+
+        }), 400
 
 
 # =========================================================
 # SWITCH CAMERA
 # =========================================================
 
-@app.route("/switch_camera")
+@app.route(
+    "/switch_camera"
+)
+
 def switch_camera():
 
     global cap
-    global camera_index
-
-
-    if not admin_required():
-
-        return jsonify({
-            "error": "Unauthorized"
-        }), 401
-
-
-    # Switch between camera 0 and camera 1
-
-    new_camera = (
-        1
-        if camera_index == 0
-        else 0
-    )
 
 
     cap.release()
 
 
-    new_cap = cv2.VideoCapture(
-        new_camera
+    cap = cv2.VideoCapture(
+        1
     )
-
-
-    if not new_cap.isOpened():
-
-        print(
-            f"Camera {new_camera} "
-            "could not be opened."
-        )
-
-
-        # Reopen old camera
-
-        cap = cv2.VideoCapture(
-            camera_index
-        )
-
-
-        return jsonify({
-            "success": False,
-            "message": (
-                f"Camera {new_camera} "
-                "not available"
-            )
-        })
-
-
-    camera_index = new_camera
-
-    cap = new_cap
 
 
     cap.set(
@@ -1498,51 +2816,66 @@ def switch_camera():
     )
 
 
-    return jsonify({
-        "success": True,
-        "camera": camera_index
-    })
+    return "switched"
 
 
 # =========================================================
-# RUN SERVER
+# RUN
 # =========================================================
 
 if __name__ == "__main__":
 
     print("")
     print(
-        "======================================"
+        "=============================================="
     )
+
     print(
-        " Construction Safety Monitoring System"
+        " CONSTRUCTION WORKER SAFETY MONITORING SYSTEM"
     )
+
     print(
-        "======================================"
+        "=============================================="
     )
-    print("")
+
     print(
         "Dashboard:"
     )
+
     print(
         "http://127.0.0.1:5000"
     )
-    print("")
-    print(
-        "Admin Login:"
-    )
-    print(
-        f"Username: {ADMIN_USER}"
-    )
-    print(
-        "Password: value from .env"
-    )
-    print("")
 
+    print("")
+    print(
+        "Network:"
+    )
+
+    print(
+        "http://10.63.157.105:5000"
+    )
+
+    print("")
+    print(
+        "IoT endpoint:"
+    )
+
+    print(
+        "http://10.63.157.105:5000/iot_data"
+    )
+
+    print(
+        "=============================================="
+    )
 
     app.run(
+
         host="0.0.0.0",
+
         port=5000,
+
         debug=False,
+
         threaded=True
+
     )
